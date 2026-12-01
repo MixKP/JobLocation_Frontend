@@ -1,0 +1,248 @@
+name: 02. UAT deployment
+
+on:
+  workflow_dispatch:
+
+permissions:
+   contents: read
+   actions: read
+   checks: write
+   pull-requests: write
+   packages: write
+
+jobs:
+  linter:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: uat
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run linter (TypeScript / ESLint)
+        run: |
+          npm run lint
+          npx tsc -b --noEmit
+
+  sonar-scan-uat:
+    runs-on: self-hosted
+    environment: UAT
+    outputs:
+      sonar_scan_status: ${{ job.status }}
+      sonar_analysis_success: ${{ steps.sonar_analysis.outcome == 'success' }}
+      quality_gate_status: ${{ steps.quality_gate_check.outputs.quality-gate-status }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: uat
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: SonarQube Analysis
+        id: sonar_analysis
+        uses: sonarsource/sonarqube-scan-action@v8
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+        with:
+          args: >
+            -Dsonar.projectKey=${{ github.event.repository.name }}
+            -Dsonar.sources=.
+            -Dsonar.exclusions=tests/**,kustomize/**,.github/**,**/node_modules/**,**/dist/**
+            -Dsonar.sourceEncoding=UTF-8
+
+      - name: SonarQube Quality Gate
+        uses: sonarsource/sonarqube-quality-gate-action@v1
+        timeout-minutes: 5
+        id: quality_gate_check
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+      - name: Quality Gate Result
+        run: |
+          echo "🎯 Quality Gate Status: ${{ steps.quality_gate_check.outputs.quality-gate-status }}"
+          if [ "${{ steps.quality_gate_check.outputs.quality-gate-status }}" = "PASSED" ]; then
+            echo "🎉 Quality Gate: PASSED"
+            echo "quality_gate_result=success" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Quality Gate: FAILED"
+            echo "🔗 Check details: ${{ vars.SONAR_HOST_URL }}/dashboard?id=${{ github.event.repository.name }}"
+            echo "quality_gate_result=failure" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+      - name: Analysis Complete
+        id: analysis_complete
+        run: |
+          echo "✅ SonarQube analysis completed successfully!"
+          echo "📊 Analysis Status: ${{ steps.sonar_analysis.outcome }}"
+          echo "🔗 Check results at: ${{ vars.SONAR_HOST_URL }}dashboard?id=${{ github.event.repository.name }}"
+
+  build-and-push-image:
+    needs: ["linter","sonar-scan-uat"]
+    runs-on: self-hosted
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: uat
+
+    - name: Determine TAG
+      id: tag
+      run: |
+          echo "TAG=uat-latest"
+          echo "tag=uat-latest" >> $GITHUB_OUTPUT
+
+    - name: Build the Docker image
+      run: |
+          docker build . --no-cache \
+            --file Dockerfile \
+            --tag ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.tag }}
+
+    - name: Log in to GitHub Container Registry
+      uses: docker/login-action@v4
+      with:
+       registry: ghcr.io
+       username: ${{ github.actor }}
+       password: ${{ secrets.ORG_GITHUB_TOKEN }}
+
+    - name: Push Docker image
+      run: |
+        docker push ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.tag }}
+
+  deploy-uat:
+    needs: build-and-push-image
+    runs-on: self-hosted
+    environment: UAT
+    concurrency:
+      group: deploy-uat
+      cancel-in-progress: false
+
+    steps:
+    # Optional app settings: APP_ENV_VARS (variable) and APP_ENV_SECRETS (secret),
+    # each as multiline KEY=VALUE lines (e.g. ConnectionStrings__Default=...)
+    - name: Prepare app environment
+      id: appenv
+      env:
+        APP_ENV_VARS: ${{ vars.APP_ENV_VARS }}
+        APP_ENV_SECRETS: ${{ secrets.APP_ENV_SECRETS }}
+      run: |
+        ENCODED="$(printf '%s\n%s\n' "$APP_ENV_VARS" "$APP_ENV_SECRETS" | grep -v '^[[:space:]]*$' | base64 -w0 || true)"
+        echo "::add-mask::$ENCODED"
+        echo "b64=$ENCODED" >> "$GITHUB_OUTPUT"
+
+    - name: Deploy to UAT server via SSH
+      uses: appleboy/ssh-action@v1
+      env:
+        IMAGE: ghcr.io/${{ github.repository }}:uat-latest
+        GHCR_USERNAME: ${{ github.actor }}
+        GHCR_TOKEN: ${{ secrets.ORG_GITHUB_TOKEN }}
+        CONTAINER_NAME: ${{ vars.CONTAINER_NAME || github.event.repository.name }}
+        HOST_PORT: ${{ vars.HOST_PORT }}
+        CONTAINER_PORT: ${{ vars.CONTAINER_PORT || '8080' }}
+        DOCKER_NETWORK: ${{ vars.DOCKER_NETWORK }}
+        HEALTH_URL: ${{ vars.HEALTH_URL || 'http://localhost:8080/' }}
+        APP_ENV_B64: ${{ steps.appenv.outputs.b64 }}
+      with:
+        host: ${{ vars.DEPLOY_HOST }}
+        username: ${{ vars.DEPLOY_USER }}
+        password: ${{ secrets.DEPLOY_SSH_PASSWORD }}
+        envs: IMAGE,GHCR_USERNAME,GHCR_TOKEN,CONTAINER_NAME,HOST_PORT,CONTAINER_PORT,DOCKER_NETWORK,HEALTH_URL,APP_ENV_B64
+        script: |
+          set -e
+          # HEALTH_URL is checked inside the container with curl or wget; without them only the TCP port is checked (needs bash)
+          if [ -z "$HOST_PORT" ]; then echo "❌ Variable HOST_PORT is not set"; exit 1; fi
+
+          # App settings go to a temporary env file that is removed when the script ends
+          APP_ENV_FILE="$(mktemp)"
+          NETWORK_ARGS=""
+          if [ -n "$DOCKER_NETWORK" ]; then NETWORK_ARGS="--network $DOCKER_NETWORK"; fi
+          if [ -n "$DOCKER_NETWORK" ]; then docker network inspect "$DOCKER_NETWORK" >/dev/null 2>&1 || docker network create "$DOCKER_NETWORK"; fi
+          printf '%s' "$APP_ENV_B64" | base64 -d > "$APP_ENV_FILE"
+
+          # Login to GitHub Container Registry (always logout when the script ends)
+          # Use a temporary docker config dir (the SSH user's home may not be writable)
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG" "$APP_ENV_FILE"' EXIT
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+
+          run_container() {
+            docker run -d \
+              --name "$CONTAINER_NAME" \
+              $NETWORK_ARGS \
+              -p "$HOST_PORT:$CONTAINER_PORT" \
+              --env-file "$APP_ENV_FILE" \
+              -e ASPNETCORE_ENVIRONMENT=UAT \
+              --restart unless-stopped \
+              --health-cmd "if command -v curl >/dev/null 2>&1; then curl -f $HEALTH_URL; elif command -v wget >/dev/null 2>&1; then wget -q -O /dev/null $HEALTH_URL; else bash -c 'exec 3<>/dev/tcp/127.0.0.1/$CONTAINER_PORT'; fi" \
+              --health-interval 10s \
+              --health-timeout 5s \
+              --health-retries 3 \
+              --health-start-period 30s \
+              "$1"
+          }
+
+          wait_until_healthy() {
+            for i in $(seq 1 30); do
+              if [ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null)" != "true" ]; then
+                return 1
+              fi
+              case "$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER_NAME")" in
+                healthy) return 0 ;;
+                unhealthy) return 1 ;;
+              esac
+              sleep 5
+            done
+            return 1
+          }
+
+          # Pull latest image
+          docker pull "$IMAGE"
+
+          # Remember the running image so it can be restored if the new one is unhealthy
+          PREVIOUS_IMAGE="$(docker inspect --format '{{.Image}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+
+          # Stop and remove existing container (if exists)
+          docker stop "$CONTAINER_NAME" >/dev/null 2>&1 || true
+          docker rm "$CONTAINER_NAME" >/dev/null 2>&1 || true
+
+          # Run new container
+          run_container "$IMAGE"
+
+          # Verify the container becomes healthy, otherwise restore the previous version
+          if wait_until_healthy; then
+            echo "✅ Container is running successfully"
+            docker logs --tail 10 "$CONTAINER_NAME"
+            docker image prune -f
+            exit 0
+          fi
+
+          echo "❌ New container did not become healthy"
+          docker logs --tail 50 "$CONTAINER_NAME" || true
+          docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+
+          if [ -n "$PREVIOUS_IMAGE" ]; then
+            echo "Restoring previous image $PREVIOUS_IMAGE"
+            run_container "$PREVIOUS_IMAGE"
+            if wait_until_healthy; then
+              echo "Previous version restored"
+            else
+              echo "❌ Previous version could not be restored"
+            fi
+          fi
+          exit 1

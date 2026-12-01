@@ -1,0 +1,90 @@
+name: 00. Create Environments
+
+on:
+  workflow_dispatch:
+
+jobs:
+  create-environments:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Create environments and add secrets/variables
+        env:
+          GH_TOKEN: ${{ secrets.ORG_GITHUB_TOKEN }}
+        run: |
+          set -e
+
+          ENVIRONMENTS=("Develop" "UAT" "Production")
+
+          # Per-environment values used by the deployment workflows.
+          # Replace every <placeholder> before running (or edit the values later in GitHub Settings).
+          # Re-running this workflow overwrites values that were edited in GitHub.
+          DEVELOP_SONAR_HOST_URL="http://<develop-sonarqube-host>:9000/"
+          DEVELOP_SONAR_TOKEN="<develop-sonar-token>"
+          DEVELOP_DEPLOY_HOST="<develop-server-ip>"
+          DEVELOP_DEPLOY_USER="<develop-ssh-username>"
+          DEVELOP_DEPLOY_SSH_PASSWORD="<develop-ssh-password>"
+          DEVELOP_HOST_PORT="<develop-host-port>"
+
+          UAT_SONAR_HOST_URL="http://<uat-sonarqube-host>:9000/"
+          UAT_SONAR_TOKEN="<uat-sonar-token>"
+          UAT_DEPLOY_HOST="<uat-server-ip>"
+          UAT_DEPLOY_USER="<uat-ssh-username>"
+          UAT_DEPLOY_SSH_PASSWORD="<uat-ssh-password>"
+          UAT_HOST_PORT="<uat-host-port>"
+
+          PROD_SONAR_HOST_URL="http://<production-sonarqube-host>:9000/"
+          PROD_SONAR_TOKEN="<production-sonar-token>"
+          PROD_DEPLOY_HOST="<production-server-ip>"
+          PROD_DEPLOY_USER="<production-ssh-username>"
+          PROD_DEPLOY_SSH_PASSWORD="<production-ssh-password>"
+          PROD_HOST_PORT="<production-host-port>"
+
+          # Same for every environment; defaults match the deployment workflows
+          CONTAINER_NAME="${GITHUB_REPOSITORY#*/}"
+          CONTAINER_PORT="8080"
+          DOCKER_NETWORK="bridge"
+          APP_ENV_VARS="# KEY=VALUE per line, e.g. AzureAd__TenantId=xxx (leave as is if the app needs none)"
+          APP_ENV_SECRETS="# KEY=VALUE per line for secret values (leave as is if the app needs none)"
+
+          for ENV in "${ENVIRONMENTS[@]}"; do
+            echo "Creating environment $ENV..."
+
+            HTTP_STATUS=$(curl -s -o /tmp/env_response.json -w "%{http_code}" -X PUT \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/environments/$ENV" \
+              -d '{}')
+
+            if [[ "$HTTP_STATUS" == "200" || "$HTTP_STATUS" == "201" ]]; then
+              echo "✅ Created environment $ENV (HTTP $HTTP_STATUS)"
+            else
+              echo "❌ Failed to create environment $ENV (HTTP $HTTP_STATUS)"
+              cat /tmp/env_response.json
+              exit 1
+            fi
+
+            case "$ENV" in
+              "Develop") PREFIX="DEVELOP" ;;
+              "UAT") PREFIX="UAT" ;;
+              "Production") PREFIX="PROD" ;;
+            esac
+
+            # Resolve the per-environment values (e.g. DEVELOP_SONAR_HOST_URL)
+            for NAME in SONAR_HOST_URL DEPLOY_HOST DEPLOY_USER HOST_PORT; do
+              VALUE_REF="${PREFIX}_${NAME}"
+              gh variable set "$NAME" --repo "$GITHUB_REPOSITORY" --env "$ENV" --body "${!VALUE_REF}" || echo "Failed to set $NAME for $ENV"
+            done
+
+            for NAME in SONAR_TOKEN DEPLOY_SSH_PASSWORD; do
+              VALUE_REF="${PREFIX}_${NAME}"
+              gh secret set "$NAME" --repo "$GITHUB_REPOSITORY" --env "$ENV" --body "${!VALUE_REF}" || echo "Failed to set $NAME for $ENV"
+            done
+
+            for NAME in CONTAINER_NAME CONTAINER_PORT DOCKER_NETWORK APP_ENV_VARS; do
+              gh variable set "$NAME" --repo "$GITHUB_REPOSITORY" --env "$ENV" --body "${!NAME}" || echo "Failed to set $NAME for $ENV"
+            done
+
+            gh secret set APP_ENV_SECRETS --repo "$GITHUB_REPOSITORY" --env "$ENV" --body "$APP_ENV_SECRETS" || echo "Failed to set APP_ENV_SECRETS for $ENV"
+          done
