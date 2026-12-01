@@ -73,6 +73,7 @@ jobs:
         envs: IMAGE,GHCR_USERNAME,GHCR_TOKEN,CONTAINER_NAME,HOST_PORT,CONTAINER_PORT,DOCKER_NETWORK,HEALTH_URL,APP_ENV_B64
         script: |
           set -e
+          IMAGE="$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
           # HEALTH_URL is checked inside the container with curl or wget; without them only the TCP port is checked (needs bash)
           if [ -z "$HOST_PORT" ]; then echo "❌ Variable HOST_PORT is not set"; exit 1; fi
 
