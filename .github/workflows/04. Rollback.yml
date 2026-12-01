@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   verify-main:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     steps:
       - name: Require workflow to run from main
         run: |
@@ -34,7 +34,7 @@ jobs:
 
   rollback-production:
     needs: verify-main
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     environment: Production
     concurrency:
       group: deploy-production

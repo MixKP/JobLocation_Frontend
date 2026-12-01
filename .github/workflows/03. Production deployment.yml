@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   verify-main:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     steps:
       - name: Require workflow to run from main
         run: |
@@ -41,7 +41,7 @@ jobs:
 
   linter:
     needs: verify-main
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     steps:
       - uses: actions/checkout@v7
         with:
@@ -64,7 +64,7 @@ jobs:
 
   sonar-scan-production:
     needs: verify-main
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     environment: Production
     outputs:
       sonar_scan_status: ${{ job.status }}
@@ -125,7 +125,7 @@ jobs:
 
   build-and-push-image:
     needs: ["linter","sonar-scan-production"]
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
 
     steps:
     - uses: actions/checkout@v7
@@ -163,7 +163,7 @@ jobs:
 
   deploy-production:
     needs: build-and-push-image
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     environment: Production
     concurrency:
       group: deploy-production

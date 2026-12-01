@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   linter:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     steps:
       - uses: actions/checkout@v7
         with:
@@ -34,7 +34,7 @@ jobs:
           npx tsc -b --noEmit
 
   sonar-scan-uat:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     environment: UAT
     outputs:
       sonar_scan_status: ${{ job.status }}
@@ -95,7 +95,7 @@ jobs:
 
   build-and-push-image:
     needs: ["linter","sonar-scan-uat"]
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
 
     steps:
     - uses: actions/checkout@v7
@@ -127,7 +127,7 @@ jobs:
 
   deploy-uat:
     needs: build-and-push-image
-    runs-on: self-hosted
+    runs-on: ubuntu-latest # self-hosted
     environment: UAT
     concurrency:
       group: deploy-uat
