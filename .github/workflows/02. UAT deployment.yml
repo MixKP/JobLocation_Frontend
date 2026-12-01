@@ -60,8 +60,10 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
         with:
+          # SonarCloud config (for self-hosted SonarQube, remove -Dsonar.organization and use ${{ github.event.repository.name }} as projectKey)
           args: >
-            -Dsonar.projectKey=${{ github.event.repository.name }}
+            -Dsonar.organization=mixkp
+            -Dsonar.projectKey=${{ github.repository_owner }}_${{ github.event.repository.name }}
             -Dsonar.sources=.
             -Dsonar.exclusions=tests/**,kustomize/**,.github/**,**/node_modules/**,**/dist/**
             -Dsonar.sourceEncoding=UTF-8
@@ -72,6 +74,7 @@ jobs:
         id: quality_gate_check
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
 
       - name: Quality Gate Result
         run: |
